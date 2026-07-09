@@ -11,7 +11,23 @@ import shutil
 import subprocess
 from pathlib import Path
 
-# Auto-fallback untuk Python 3.13 jika TensorFlow tidak tersedia di interpreter default
+try:
+    from PIL import Image
+except ModuleNotFoundError as error:
+    print(f"\nERROR: Dependency belum terinstall: {error.name}")
+    print("Jalankan perintah berikut di terminal VS Code:")
+    print("  py -3.13 -m pip install -r requirements.txt\n")
+    sys.exit(1)
+
+try:
+    from tqdm import tqdm
+except ModuleNotFoundError as error:
+    print(f"\nERROR: Dependency belum terinstall: {error.name}")
+    print("Jalankan perintah berikut di terminal VS Code:")
+    print("  py -3.13 -m pip install -r requirements.txt\n")
+    sys.exit(1)
+
+# Auto-fallback untuk Python 3.13 jika TensorFlow tidak  tersedia di interpreter default
 if sys.platform == "win32":
     try:
         import tensorflow  # type: ignore
@@ -138,6 +154,27 @@ def scan_dataset():
         })
 
     df = pd.DataFrame(rows)
+
+    images = df["image_path"].astype(str).values
+    broken_images = []
+
+    for img_path in tqdm(images):
+        try:
+            with Image.open(img_path) as img:
+                img.verify()
+        except Exception:
+            broken_images.append(img_path)
+
+    print("=" * 50)
+    print(f"Total gambar diperiksa : {len(images)}")
+    print(f"Jumlah gambar rusak    : {len(broken_images)}")
+
+    if len(broken_images) > 0:
+        print("\nContoh gambar rusak:")
+        for img in broken_images[:10]:
+            print(img)
+    else:
+        print("\nTidak ditemukan gambar rusak.")
 
     if df.empty:
         print("\nERROR: Total gambar 0. Periksa isi folder dataset.")
