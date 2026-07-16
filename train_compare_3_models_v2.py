@@ -1,4 +1,3 @@
-
 import functools
 import json
 import sys
@@ -59,17 +58,19 @@ MODEL_DIR = BASE_DIR / "models"
 IMAGE_SIZE = (224, 224)
 EFFICIENTNETB1_IMAGE_SIZE = (240, 240)  # resolusi resmi rekomendasi untuk EfficientNetB1
 BATCH_SIZE = 39
-EPOCHS = 15                        # <-- dari 15 → 120 epoch (fase 1)
+EPOCHS = 15                      
+
 LEARNING_RATE = 0.001
-RANDOM_STATE = 42   
-SAMPLE_FRACTION = 0.18                             # <-- dari 0.1 → 0.5 (50% data)
-MAX_SAMPLES_PER_CLASS_FOR_SPLIT = 150            # <-- dari 70 → 150 (naikkan cap)
+RANDOM_STATE = 42
+MAX_SAMPLES_PER_CLASS_FOR_SPLIT = 150  
+
 SOURCE_FILTER = "grayscale" #grayscale, segmented 
 
 USE_AUGMENTATION = True
 
 FINE_TUNE = True
-FINE_TUNE_EPOCHS = 15                     # <-- dari 5 → 30 epoch (fase 2)
+FINE_TUNE_EPOCHS = 15                     # TODO: isi jumlah epoch fase 2 (fine-tuning) yang final.
+                                           # Sama seperti EPOCHS di atas, cek lagi patience callback-nya.
 FINE_TUNE_LEARNING_RATE = 1e-5
 FINE_TUNE_UNFREEZE_LAYERS = 30  # jumlah layer teratas base model yang dibuka
 
@@ -104,7 +105,14 @@ def load_metadata():
 
 
 def filter_dataset(df):
-    """Filter source dan sampling stratified jika SAMPLE_FRACTION < 1.0."""
+    """Filter source, lalu ambil PALING BANYAK MAX_SAMPLES_PER_CLASS_FOR_SPLIT gambar per kelas.
+
+    Ini jumlah pasti, bukan persentase/tebakan:
+    - Kelas dengan data > cap -> diambil PERSIS sejumlah cap (random_state tetap, jadi subset
+      yang terpilih selalu sama setiap kali script dijalankan ulang).
+    - Kelas dengan data <= cap -> semua datanya dipakai apa adanya, TIDAK dipaksa/di-reka sampai
+      jumlah cap.
+    """
     print("\nfiltering dataset...")
 
     df = df.copy()
@@ -121,16 +129,24 @@ def filter_dataset(df):
         print("\nERROR: Total gambar 0 setelah filter.")
         sys.exit(1)
 
-    if SAMPLE_FRACTION < 1.0:
-        sampled_indices = []
-        for _, group in df.groupby("label_id"):
-            sample_size = max(1, int(round(len(group) * SAMPLE_FRACTION)))
-            # Pastikan jumlah sampel tidak melebihi maksimum yang diizinkan per kelas
-            sample_size = min(sample_size, MAX_SAMPLES_PER_CLASS_FOR_SPLIT)
+    sampled_indices = []
+    classes_below_cap = []
+    for label_id, group in df.groupby("label_id"):
+        if len(group) <= MAX_SAMPLES_PER_CLASS_FOR_SPLIT:
+            sampled_indices.extend(group.index.tolist())
+            if len(group) < MAX_SAMPLES_PER_CLASS_FOR_SPLIT:
+                classes_below_cap.append((label_id, len(group)))
+        else:
             sampled_indices.extend(
-                group.sample(n=sample_size, random_state=RANDOM_STATE).index.tolist()
+                group.sample(n=MAX_SAMPLES_PER_CLASS_FOR_SPLIT, random_state=RANDOM_STATE).index.tolist()
             )
-        df = df.loc[sampled_indices].sample(frac=1.0, random_state=RANDOM_STATE).reset_index(drop=True)
+
+    df = df.loc[sampled_indices].sample(frac=1.0, random_state=RANDOM_STATE).reset_index(drop=True)
+
+    if classes_below_cap:
+        print(f"INFO: {len(classes_below_cap)} kelas datanya di bawah cap ({MAX_SAMPLES_PER_CLASS_FOR_SPLIT}), semua data kelas tsb tetap dipakai apa adanya:")
+        for label_id, count in classes_below_cap[:10]:
+            print(f"  label_id={label_id}: {count} gambar (cap={MAX_SAMPLES_PER_CLASS_FOR_SPLIT})")
 
     print(f"Total data setelah filter: {len(df)}")
     print(f"Jumlah kelas: {df['label_id'].nunique()}")
@@ -579,7 +595,7 @@ serta EfficientNetB1 memakai resolusi input 240x240 (bukan 224x224) sesuai rekom
 | Dropout | Custom CNN 0.5, EfficientNet 0.3 |
 | Data augmentation | {"RandomFlip, RandomRotation, RandomZoom, RandomContrast" if USE_AUGMENTATION else "Tidak ada"} |
 | Class weight | Ya, balanced berdasarkan data train |
-| Sample fraction | {SAMPLE_FRACTION} |
+| Max samples per kelas | {MAX_SAMPLES_PER_CLASS_FOR_SPLIT} |
 | Train/val/test split | 80% / 10% / 10% |
 
 ## 3. Cara Kerja / Algoritma Model
@@ -621,7 +637,8 @@ waktu training, dan ukuran model.
 - Loss function: fungsi yang mengukur kesalahan prediksi; script ini memakai sparse_categorical_crossentropy.
 - Activation softmax: mengubah output akhir menjadi probabilitas untuk setiap kelas.
 - Class weight: bobot tambahan untuk kelas yang datanya lebih sedikit agar training lebih seimbang.
-- Sample fraction: persentase data yang dipakai untuk percobaan awal.
+- Max samples per kelas: jumlah PASTI gambar maksimal per kelas yang dipakai (bukan persentase);
+  kelas dengan data lebih sedikit dari angka ini tetap memakai semua datanya apa adanya.
 - Train/validation/test split: pembagian data untuk belajar, validasi saat training, dan evaluasi akhir.
 """
 
