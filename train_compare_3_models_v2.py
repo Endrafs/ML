@@ -69,8 +69,7 @@ SOURCE_FILTER = "grayscale" #grayscale, segmented
 USE_AUGMENTATION = True
 
 FINE_TUNE = True
-FINE_TUNE_EPOCHS = 15                     # TODO: isi jumlah epoch fase 2 (fine-tuning) yang final.
-                                           # Sama seperti EPOCHS di atas, cek lagi patience callback-nya.
+FINE_TUNE_EPOCHS = 15                   
 FINE_TUNE_LEARNING_RATE = 1e-5
 FINE_TUNE_UNFREEZE_LAYERS = 30  # jumlah layer teratas base model yang dibuka
 
