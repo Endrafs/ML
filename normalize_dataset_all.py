@@ -80,6 +80,14 @@ except ModuleNotFoundError:
     print("  python -m pip install -r requirements.txt\n")
     sys.exit(1)
 
+try:
+    import imagehash
+except ModuleNotFoundError as error:
+    print(f"\nERROR: Dependency belum terinstall: {error.name}")
+    print("Jalankan perintah berikut di terminal VS Code:")
+    print("  python -m pip install ImageHash\n")
+    sys.exit(1)
+
 
 # ============================================================================
 # CONFIGURATION
@@ -195,6 +203,67 @@ def scan_dataset():
     print(df.head(5))
 
     return df
+
+
+# ============================================================================
+# DUPLICATE DETECTION
+# ============================================================================
+
+def detect_duplicate_images(df):
+    """Deteksi gambar duplikat/near-duplicate berdasarkan perceptual hash (pHash).
+    Gambar duplikat akan DIHAPUS dari DataFrame."""
+    print("\n[EXTRA] detecting and removing duplicate images...")
+
+    hashes = {}
+    duplicate_rows = []
+    duplicate_paths = set()  # <-- kumpulkan path file duplikat untuk dihapus
+
+    for row in tqdm(df.itertuples(index=False), total=len(df)):
+        try:
+            with Image.open(row.image_path) as img:
+                image_hash = str(imagehash.phash(img))
+        except Exception:
+            continue
+
+        if image_hash in hashes:
+            duplicate_rows.append({
+                "hash": image_hash,
+                "original_file": hashes[image_hash],
+                "duplicate_file": row.image_path,
+                "label": row.label,
+                "source": row.source,
+            })
+            duplicate_paths.add(row.image_path)  # <-- tandai untuk dihapus
+        else:
+            hashes[image_hash] = row.image_path
+
+    duplicate_df = pd.DataFrame(
+        duplicate_rows,
+        columns=["hash", "original_file", "duplicate_file", "label", "source"]
+    )
+
+    duplicate_file = OUTPUT_DIR / "duplicate_images.csv"
+    duplicate_df.to_csv(duplicate_file, index=False)
+
+    print(f"Total gambar diperiksa : {len(df)}")
+    print(f"Total hash unik        : {len(hashes)}")
+    print(f"Jumlah duplikat        : {len(duplicate_df)}")
+
+    if len(duplicate_df) > 0:
+        print("\nContoh duplikat:")
+        for dup in duplicate_rows[:10]:
+            print(f"  {dup['duplicate_file']}  ==  {dup['original_file']}")
+
+        # HAPUS gambar duplikat dari DataFrame
+        df_clean = df[~df["image_path"].astype(str).isin(duplicate_paths)].copy()
+        print(f"\nDataFrame setelah hapus duplikat: {len(df_clean)} gambar (berkurang {len(df) - len(df_clean)})")
+    else:
+        print("\nTidak ditemukan gambar duplikat.")
+        df_clean = df.copy()
+
+    print(f"Laporan duplikat: {duplicate_file}")
+
+    return duplicate_df, duplicate_file, df_clean
 
 
 def encode_labels(df):
@@ -605,6 +674,7 @@ def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     df = scan_dataset()
+    duplicate_df, duplicate_file, df = detect_duplicate_images(df)  # <-- df sekarang sudah bersih dari duplikat
     df, _ = encode_labels(df)
     dataset = create_tf_dataset(df)
     stats = calculate_normalization_stats(dataset)
@@ -621,9 +691,11 @@ def main():
     print("=" * 75)
     print("RINGKASAN NORMALISASI")
     print("=" * 75)
-    print(f"Total gambar: {len(df)}")
+    print(f"Total gambar (setelah hapus duplikat): {len(df)}")
     print(f"Jumlah kelas: {df['label'].nunique()}")
     print(f"Jumlah source: {df['source'].nunique()}")
+    print(f"Jumlah duplikat terdeteksi & dihapus: {len(duplicate_df)}")
+    print(f"Laporan duplikat: {duplicate_file}")
     print(f"Pixel min setelah normalisasi: {stats['min_pixel']:.6f}")
     print(f"Pixel max setelah normalisasi: {stats['max_pixel']:.6f}")
     print(f"Lokasi file label mapping: {OUTPUT_DIR / 'label_mapping.csv'}")

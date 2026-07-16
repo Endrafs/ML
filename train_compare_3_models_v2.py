@@ -1,26 +1,3 @@
-"""
-Train dan bandingkan 3 model image classification PlantVillage:
-Custom CNN, EfficientNetB0, dan EfficientNetB1.
-
-VERSI 2 - perubahan dari v1:
-1. Data augmentation (RandomFlip/RandomRotation/RandomZoom/RandomContrast)
-   ditambahkan sebagai layer di dalam arsitektur model, sehingga otomatis
-   hanya aktif saat training (model.fit) dan tidak berpengaruh saat
-   evaluate/predict.
-2. EfficientNetB0 dan EfficientNetB1 melalui 2 fase training:
-   - Fase 1 (feature extraction): base model dibekukan, hanya classifier
-     head yang dilatih (persis seperti v1).
-   - Fase 2 (fine-tuning): sebagian layer teratas base model dibuka
-     (trainable) dan dilatih ulang dengan learning rate yang jauh lebih
-     kecil, supaya fitur ImageNet bisa sedikit menyesuaikan ke domain
-     PlantVillage.
-3. EfficientNetB1 memakai resolusi input 240x240 (resolusi resmi
-   rekomendasi Keras untuk B1), bukan 224x224, supaya perbandingan lebih adil.
-   Custom CNN dan EfficientNetB0 tetap memakai 224x224 seperti v1.
-
-Semua bagian lain (split data, class weight, metrik, output file) mengikuti
-logika v1 supaya hasil tetap bisa dibandingkan apple-to-apple.
-"""
 
 import functools
 import json
@@ -81,17 +58,18 @@ MODEL_DIR = BASE_DIR / "models"
 
 IMAGE_SIZE = (224, 224)
 EFFICIENTNETB1_IMAGE_SIZE = (240, 240)  # resolusi resmi rekomendasi untuk EfficientNetB1
-BATCH_SIZE = 16
-EPOCHS = 15
+BATCH_SIZE = 39
+EPOCHS = 15                        # <-- dari 15 → 120 epoch (fase 1)
 LEARNING_RATE = 0.001
 RANDOM_STATE = 42   
-SAMPLE_FRACTION = 0.5
-SOURCE_FILTER = "color"
+SAMPLE_FRACTION = 0.18                             # <-- dari 0.1 → 0.5 (50% data)
+MAX_SAMPLES_PER_CLASS_FOR_SPLIT = 150            # <-- dari 70 → 150 (naikkan cap)
+SOURCE_FILTER = "grayscale" #grayscale, segmented 
 
 USE_AUGMENTATION = True
 
 FINE_TUNE = True
-FINE_TUNE_EPOCHS = 5
+FINE_TUNE_EPOCHS = 15                     # <-- dari 5 → 30 epoch (fase 2)
 FINE_TUNE_LEARNING_RATE = 1e-5
 FINE_TUNE_UNFREEZE_LAYERS = 30  # jumlah layer teratas base model yang dibuka
 
@@ -147,6 +125,8 @@ def filter_dataset(df):
         sampled_indices = []
         for _, group in df.groupby("label_id"):
             sample_size = max(1, int(round(len(group) * SAMPLE_FRACTION)))
+            # Pastikan jumlah sampel tidak melebihi maksimum yang diizinkan per kelas
+            sample_size = min(sample_size, MAX_SAMPLES_PER_CLASS_FOR_SPLIT)
             sampled_indices.extend(
                 group.sample(n=sample_size, random_state=RANDOM_STATE).index.tolist()
             )
@@ -161,8 +141,21 @@ def filter_dataset(df):
 
 
 def split_dataset(df):
-    """Split dataset menjadi train 80%, validation 10%, test 10%."""
+    """Split dataset menjadi train 80%, validation 10%, test 10%.
+    Kelas dengan sampel < 3 akan di-skip (tidak bisa stratified split)."""
     print("\nsplitting dataset...")
+
+    # Filter kelas yang punya minimal 3 sampel agar stratified split tidak gagal
+    class_counts = df["label_id"].value_counts()
+    valid_classes = class_counts[class_counts >= 3].index
+    skipped_classes = class_counts[class_counts < 3]
+
+    if len(skipped_classes) > 0:
+        print(f"WARNING: {len(skipped_classes)} kelas di-skip karena sampel < 3:")
+        for cid, cnt in skipped_classes.items():
+            print(f"  label_id={cid}: {cnt} sampel")
+        df = df[df["label_id"].isin(valid_classes)].copy()
+        print(f"Data tersisa setelah skip kelas langka: {len(df)}")
 
     train_df, temp_df = train_test_split(
         df,
@@ -171,12 +164,24 @@ def split_dataset(df):
         stratify=df["label_id"],
     )
 
-    val_df, test_df = train_test_split(
-        temp_df,
-        test_size=0.5,
-        random_state=RANDOM_STATE,
-        stratify=temp_df["label_id"],
-    )
+    # Untuk split kedua, pastikan lagi tidak ada kelas dengan 1 sampel di temp_df
+    temp_counts = temp_df["label_id"].value_counts()
+    temp_single = temp_counts[temp_counts < 2].index
+    if len(temp_single) > 0:
+        print(f"WARNING: {len(temp_single)} kelas di temp_df hanya punya 1 sampel, split non-stratified...")
+        val_df, test_df = train_test_split(
+            temp_df,
+            test_size=0.5,
+            random_state=RANDOM_STATE,
+            stratify=None,  # fallback: tidak pakai stratify
+        )
+    else:
+        val_df, test_df = train_test_split(
+            temp_df,
+            test_size=0.5,
+            random_state=RANDOM_STATE,
+            stratify=temp_df["label_id"],
+        )
 
     print(f"Jumlah data train: {len(train_df)}")
     print(f"Jumlah data validation: {len(val_df)}")
@@ -370,7 +375,7 @@ def _build_callbacks(model_name):
     return [
         keras.callbacks.EarlyStopping(
             monitor="val_loss",
-            patience=3,
+            patience=30,               # <-- dari 3 → 30, agar training bisa sampai ~120 epoch
             restore_best_weights=True,
         ),
         keras.callbacks.ModelCheckpoint(
@@ -382,7 +387,7 @@ def _build_callbacks(model_name):
         keras.callbacks.ReduceLROnPlateau(
             monitor="val_loss",
             factor=0.2,
-            patience=2,
+            patience=10,               # <-- dari 2 → 10, lebih sabar sebelum menurunkan LR
             min_lr=1e-6,
         ),
     ]
@@ -675,7 +680,7 @@ def main():
     df, label_mapping = load_metadata()
     df = filter_dataset(df)
     train_df, val_df, test_df = split_dataset(df)
-    id_to_label, class_names = create_label_info(label_mapping, df)
+    id_to_label, class_names = create_label_info(label_mapping, train_df)  # <-- dari train_df, bukan df
     num_classes = len(class_names)
     class_weight = compute_class_weights(train_df)
 
